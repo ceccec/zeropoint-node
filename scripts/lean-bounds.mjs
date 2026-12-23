@@ -50,7 +50,7 @@ const WIDEN = 4 // multiply every numeric bound by this
 // directory — fingerprinting the directory made writing the record change the
 // fingerprint, so the fast path could never fire and every run recomputed. A
 // fingerprint that includes its own output is a fingerprint that never matches.
-const FINGERPRINT = fingerprintOf([join(ROOT, 'lean')], (f) => f.endsWith('.lean'))
+const FINGERPRINT = fingerprintOf([join(ROOT, 'lean')], (f) => f.endsWith('.lean'), ROOT)
 
 if (CHECK) {
   let corrupt = null

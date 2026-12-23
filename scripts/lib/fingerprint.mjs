@@ -25,10 +25,20 @@
  */
 import { readFileSync, readdirSync, statSync, existsSync } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { join } from 'node:path'
+import { join, relative } from 'node:path'
 
-/** Every file under the given roots, hashed with its path. */
-export function fingerprintOf(roots, filter = () => true) {
+/**
+ * Every file under the given roots, hashed with its path inside `base`.
+ *
+ * The path is the one the repository gives the file, not the one the disk does:
+ * hashing the absolute path made a record readable only from the folder that
+ * wrote it, so every other clone of the same commit saw its inputs as moved
+ * (lean/bounds.json, unchanged verdicts, failing the push from a fresh clone).
+ * The other records here already hash the path inside ROOT; this is that rule.
+ */
+export function fingerprintOf(roots, filter = () => true, base) {
+  if (typeof base !== 'string') throw new Error('fingerprintOf: name the repository root the paths are relative to')
+  const inside = (f) => relative(base, f).replace(/\\/g, '/')
   const h = createHash('sha256')
   const walk = (dir) => {
     if (!existsSync(dir)) return
@@ -37,11 +47,11 @@ export function fingerprintOf(roots, filter = () => true) {
       const full = join(dir, name)
       const st = statSync(full)
       if (st.isDirectory()) walk(full)
-      else if (filter(full)) h.update(full).update(readFileSync(full))
+      else if (filter(full)) h.update(inside(full)).update(readFileSync(full))
     }
   }
   for (const r of roots) {
-    if (existsSync(r) && statSync(r).isFile()) h.update(r).update(readFileSync(r))
+    if (existsSync(r) && statSync(r).isFile()) h.update(inside(r)).update(readFileSync(r))
     else walk(r)
   }
   return h.digest('hex').slice(0, 32)

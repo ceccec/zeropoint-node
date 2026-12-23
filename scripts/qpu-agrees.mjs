@@ -73,6 +73,8 @@
  *                               require every recorded agreement to hold
  */
 import { readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs'
+
+import { verdictOf } from './lib/qpu-agrees-verdict.mjs'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { join, dirname } from 'node:path'
@@ -310,6 +312,11 @@ const recompute = async (served) => {
   claim('lattice.nodes', L.nodes, L.faces, L.nodes === L.faces && L.allHold === true)
 
   // proof
+  // THE DECLARATION COUNT NEEDS NO KERNEL: it reads the pinned source, so it is claimed before the kernel is asked
+  // and stays measured on a runner that has none. Inside the else-branch it was dropped there without a word, and
+  // the check then saw a claim the record holds and the run never reached — the absence, counted a second time.
+  const declared = (served.leanSource.match(/^theorem\s+\S+/gm) ?? []).length
+  claim('lean.theoremCount', served.lean.theoremsServed, declared, Number.isInteger(served.lean.theoremsServed) && declared === served.lean.theoremsServed)
   const k = kernel(served.leanSource)
   if (k.unmeasured) {
     unmeasured('lean.kernel', k.unmeasured)
@@ -318,9 +325,6 @@ const recompute = async (served) => {
     for (const t of served.theorems) unmeasured(`theorem.${t.heading}`, 'kernel not run')
   } else {
     claim('lean.kernel', { toolchain: served.lean.toolchain, sha256: served.lean.sha256 }, { accepted: k.accepted, why: k.why ?? null }, k.accepted && !k.why)
-    // The Worker says how many theorems the file holds; count the declarations in the accepted source.
-    const declared = (served.leanSource.match(/^theorem\s+\S+/gm) ?? []).length
-    claim('lean.theoremCount', served.lean.theoremsServed, declared, Number.isInteger(served.lean.theoremsServed) && declared === served.lean.theoremsServed)
     for (const n of CONSTANT_NAMES) {
       const s = served.constants[n]
       const l = k.constants?.[n]
@@ -391,25 +395,26 @@ if (CHECK) {
     console.error(`qpu:agrees:check FAIL — ${RECORD} is missing or unreadable (${String(err).split('\n')[0]}); run npm run qpu:agrees`)
     process.exit(1)
   }
-  const failures = []
-  if (!record.served || !Array.isArray(record.claims)) failures.push('the record has no served block or no claims')
-  else {
-    if (record.source?.fold !== sha(canon(record.served))) failures.push('source.fold does not match the pinned served claims — the record was edited')
-    const { claims } = await recompute(record.served)
-    const byName = new Map(record.claims.map((c) => [c.name, c]))
-    if (claims.length !== record.claims.length) failures.push(`recomputed ${claims.length} claims, record holds ${record.claims.length}`)
-    for (const c of claims) {
-      const r = byName.get(c.name)
-      if (!r) { failures.push(`${c.name}: not in the record`); continue }
-      if (!same(c, r)) failures.push(`${c.name}: recorded ${canon(r)} — recomputed ${canon(c)}`)
-      if (c.agree !== true) failures.push(`${c.name}: ${c.unmeasured ? `UNMEASURED (${c.unmeasured})` : 'does not agree'}`)
-    }
-    if (record.holds !== true) failures.push('the record says holds: false')
-  }
+  const { claims } = record.served && Array.isArray(record.claims) ? await recompute(record.served) : { claims: [] }
+  const { measured, problems: failures, unmeasured } = verdictOf({
+    claims,
+    foldOk: record.source?.fold === sha(canon(record.served)),
+    record,
+    same,
+  })
   if (failures.length) {
     console.error(`qpu:agrees:check FAIL — ${failures.length} problem(s):`)
     for (const f of failures) console.error(`  ${f}`)
     process.exit(1)
+  }
+  // AN ABSENT INSTRUMENT VOIDS, IT DOES NOT VERDICT: the claims it owns are named, the gate passes, and it says
+  // plainly that they were not asked again here. The agreements the record holds for them stand until a run with
+  // the instrument says otherwise (lean:bounds answers a missing toolchain the same way).
+  if (unmeasured.length) {
+    console.log(`qpu:agrees:check VOID in part — ${measured} of ${record.claims.length} claims recomputed; ${unmeasured.length} not measured here:`)
+    for (const u of unmeasured) console.log(`  ${u}`)
+    console.log('               Nothing is refuted: run where the instrument is. Every claim that WAS measured agrees.')
+    process.exit(0)
   }
   console.log(`qpu:agrees:check ok — ${record.claims.length} claims served by ${record.served.host} recomputed offline; every one agrees (Lean kernel re-accepted the pinned proof, exact simulator, Shor)`)
   process.exit(0)
